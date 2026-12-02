@@ -1,0 +1,12 @@
+
+LICENÇA KAIROS (USO E MODIFICAÇÃO CONTROLADA)
+Copyright (c) 2026 - Criador da Linguagem Kairos
+
+É concedida permissão para usar, estudar e modificar este código-fonte, desde que todas as condições abaixo sejam rigorosamente respeitadas em qualquer versão derivada ou redistribuída:
+
+1. IDIOMA OBRIGATÓRIO: A sintaxe da linguagem, palavras-chave, comandos e mensagens de erro devem permanecer escritos em língua portuguesa.
+2. SIMPLICIDADE EXTREMA: A estrutura da linguagem deve ser mantida simples, direta e legível, de modo que qualquer iniciante consiga ler e compreender o código sem complexidade desnecessária.
+3. PROXIMIDADE COM O BAIXO NÍVEL: A linguagem deve preservar seus recursos de controle direto de memória, manipulação de bytes/estruturas e acesso próximo ao sistema operacional, mantidos em uma arquitetura enxuta (preferencialmente em arquivo único).
+4. MULTIPLATAFORMA: As modificações devem buscar manter ou ampliar a compatibilidade nativa entre Android, Linux e Windows.
+
+O SOFTWARE É FORNECIDO "COMO ESTÁ", SEM GARANTIA DE QUALQUER TIPO.
