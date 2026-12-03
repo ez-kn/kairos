@@ -5,9 +5,11 @@ Fácil de ler e de escrever, com acesso direto a memória, arquivos, processos,
 CPU, rede, bateria e bibliotecas nativas. Funciona em Android (Termux) e Windows.
 
 ## Windows
-Baixe o `kairos.exe` na aba Releases e rode no Prompt de Comando:
+1. Abra a aba Releases e baixe o arquivo `kairos_0.5_windows.zip`.
+2. Extraia o zip (botão direito, "Extrair tudo").
+3. Abra o Prompt de Comando na pasta extraída e rode:
 
-    kairos.exe programa.kai
+       kairos.exe programa.kai
 
 ## Android (Termux)
     pkg install clang
