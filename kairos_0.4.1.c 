@@ -1,14 +1,23 @@
 /* ==================================================================
-   KAIROS 0.4.1 - linguagem de script em portugues, escrita em C
-   UM arquivo, UM programa. Compilar:
-              cc -O2 kairos.c -o kairos -lm -pthread -ldl
-   Rodar:     ./kairos programa.kai
+   KAIROS 0.5 - linguagem de script em portugues, escrita em C
+   UM arquivo, UM programa. Funciona em Android (Termux), Linux e Windows.
+   Termux/Linux:  cc -O2 kairos.c -o kairos -lm -pthread -ldl
+   Windows (MinGW/w64devkit):
+      gcc -O2 kairos.c -o kairos.exe -lws2_32 -liphlpapi -lpsapi -lshell32 -ladvapi32
+   Rodar:     ./kairos programa.kai          (Windows: kairos programa.kai)
    Opcoes (desligadas por padrao, por seguranca):
-              ./kairos --nativo programa.kai    libera biblioteca/chamar_nativa/iniciar_processo
-              ./kairos --apagar programa.kai    libera o comando apagar
-              ./kairos --tudo   programa.kai    libera os dois
+              --nativo   libera biblioteca/chamar_nativa/iniciar_processo
+              --apagar   libera o comando apagar
+              --tudo     libera os dois
    ================================================================== */
 #define _GNU_SOURCE
+#ifdef _WIN32
+#define __USE_MINGW_ANSI_STDIO 1
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,24 +30,259 @@
 #include <errno.h>
 #include <limits.h>
 #include <setjmp.h>
-#include <pthread.h>
+#include <signal.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <dirent.h>
+#include <sys/stat.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <iphlpapi.h>
+#include <psapi.h>
+#include <tlhelp32.h>
+#include <shlobj.h>
+#else
+#include <pthread.h>
 #include <ifaddrs.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
-#include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
-#include <fcntl.h>
-#include <signal.h>
 #include <sched.h>
 #include <dlfcn.h>
+#endif
+/* ---------- compatibilidade com Windows (MinGW): funcoes no estilo POSIX ---------- */
+#ifdef _WIN32
+#include <direct.h>
+#include <io.h>
+#include <process.h>
+#undef R_OK
+#undef W_OK
+#undef X_OK
+#undef F_OK
+#define F_OK 0
+#define R_OK 4
+#define W_OK 2
+#define X_OK 0
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+#undef usleep
+#undef useconds_t
+#define useconds_t unsigned long long
+#define usleep(us) Sleep((DWORD)(((unsigned long long)(us)) / 1000))
+#define popen _popen
+#define pclose _pclose
+#define stat _stat64
+#define mkdir(p, m) _mkdir(p)
+#define KAI_HOME() (getenv("HOME") ? getenv("HOME") : getenv("USERPROFILE"))
+#define KAI_SEP2 '\\'
+#define KAI_ROOT_DRIVE(t) ((t)[1] == ':' && !(t)[2])
+static long kai_random(void) { return ((long)rand() << 15) ^ (long)rand(); }
+#define random() kai_random()
+#define srandom(s) srand(s)
+#undef RAND_MAX
+#define RAND_MAX 1073741823
+static int kai_lstat(const char *p, struct _stat64 *st) {
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(p, &fd);
+    if (h == INVALID_HANDLE_VALUE) return _stat64(p, st);
+    FindClose(h);
+    if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+        (fd.dwReserved0 == IO_REPARSE_TAG_SYMLINK || fd.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT)) return -1;
+    return _stat64(p, st);
+}
+#define lstat(p, s) kai_lstat(p, s)
+static char *kai_realpath(const char *p, char *out) {
+    if (access(p, 0) != 0 || !_fullpath(out, p, PATH_MAX)) return NULL;
+    for (char *q = out; *q; q++) if (*q == '\\') *q = '/';
+    return out;
+}
+#define realpath(p, o) kai_realpath(p, o)
+static int kai_getppid(void) {
+    HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (s == INVALID_HANDLE_VALUE) return 0;
+    PROCESSENTRY32 e;
+    e.dwSize = sizeof e;
+    int r = 0;
+    DWORD me = GetCurrentProcessId();
+    if (Process32First(s, &e)) do { if (e.th32ProcessID == me) { r = (int)e.th32ParentProcessID; break; } } while (Process32Next(s, &e));
+    CloseHandle(s);
+    return r;
+}
+#define getppid() kai_getppid()
+static int kai_euid(void) { return IsUserAnAdmin() ? 0 : 1000; }
+#define getuid() kai_euid()
+#define geteuid() kai_euid()
+#define PRIO_PROCESS 0
+static int kai_getpriority(int w, int id) {
+    (void)w; (void)id;
+    switch (GetPriorityClass(GetCurrentProcess())) {
+        case IDLE_PRIORITY_CLASS: return 19;
+        case BELOW_NORMAL_PRIORITY_CLASS: return 10;
+        case ABOVE_NORMAL_PRIORITY_CLASS: return -5;
+        case HIGH_PRIORITY_CLASS: return -10;
+        case REALTIME_PRIORITY_CLASS: return -20;
+        default: return 0;
+    }
+}
+static int kai_setpriority(int w, int id, int nice) {
+    (void)w; (void)id;
+    DWORD c = nice >= 15 ? IDLE_PRIORITY_CLASS : nice >= 5 ? BELOW_NORMAL_PRIORITY_CLASS : nice > -3 ? NORMAL_PRIORITY_CLASS :
+              nice > -8 ? ABOVE_NORMAL_PRIORITY_CLASS : HIGH_PRIORITY_CLASS;
+    return SetPriorityClass(GetCurrentProcess(), c) ? 0 : -1;
+}
+#define getpriority(w, i) kai_getpriority(w, i)
+#define setpriority(w, i, n) kai_setpriority(w, i, n)
+typedef unsigned long long cpu_set_t;
+#define CPU_SETSIZE 64
+#define CPU_ZERO(s) (*(s) = 0ULL)
+#define CPU_SET(i, s) (*(s) |= (1ULL << (i)))
+#define CPU_ISSET(i, s) (((*(s)) >> (i)) & 1ULL)
+static int sched_getaffinity(int pid, size_t sz, cpu_set_t *m) {
+    (void)pid; (void)sz;
+    DWORD_PTR pm, sm;
+    if (!GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm)) return -1;
+    *m = (unsigned long long)pm;
+    return 0;
+}
+static int sched_setaffinity(int pid, size_t sz, const cpu_set_t *m) {
+    (void)pid; (void)sz;
+    return SetProcessAffinityMask(GetCurrentProcess(), (DWORD_PTR)*m) ? 0 : -1;
+}
+#define _SC_NPROCESSORS_ONLN 1
+#define _SC_NPROCESSORS_CONF 2
+static long kai_sysconf(int n) { (void)n; SYSTEM_INFO si; GetSystemInfo(&si); return (long)si.dwNumberOfProcessors; }
+#define sysconf(n) kai_sysconf(n)
+struct kai_rlimit { unsigned long long rlim_cur, rlim_max; };
+#define rlimit kai_rlimit
+#define RLIM_INFINITY (~0ULL)
+#define RLIMIT_AS 1
+#define RLIMIT_NOFILE 2
+#define RLIMIT_NPROC 3
+#define RLIMIT_STACK 4
+static int kai_getrlimit(int r, struct kai_rlimit *rl) {
+    if (r == RLIMIT_AS) { MEMORYSTATUSEX m; m.dwLength = sizeof m; if (!GlobalMemoryStatusEx(&m)) return -1; rl->rlim_cur = m.ullTotalVirtual; return 0; }
+    if (r == RLIMIT_NOFILE) { rl->rlim_cur = (unsigned long long)_getmaxstdio(); return 0; }
+    return -1;
+}
+#define getrlimit(r, p) kai_getrlimit(r, p)
+struct kai_utsname { char sysname[65], release[65], machine[65]; };
+#define utsname kai_utsname
+static int kai_uname(struct kai_utsname *u) {
+    typedef LONG (WINAPI *RtlGV)(OSVERSIONINFOW *);
+    memset(u, 0, sizeof *u);
+    strcpy(u->sysname, "Windows");
+    OSVERSIONINFOW vi;
+    memset(&vi, 0, sizeof vi);
+    vi.dwOSVersionInfoSize = sizeof vi;
+    HMODULE h = GetModuleHandleA("ntdll.dll");
+    RtlGV f = h ? (RtlGV)(void *)GetProcAddress(h, "RtlGetVersion") : NULL;
+    if (f && f(&vi) == 0) snprintf(u->release, sizeof u->release, "%lu.%lu.%lu", (unsigned long)vi.dwMajorVersion, (unsigned long)vi.dwMinorVersion, (unsigned long)vi.dwBuildNumber);
+    else strcpy(u->release, "?");
+    SYSTEM_INFO si;
+    GetNativeSystemInfo(&si);
+    strcpy(u->machine, si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64 ? "x86_64" :
+                       si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64 ? "arm64" :
+                       si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_INTEL ? "x86" : "desconhecida");
+    return 0;
+}
+#define uname(u) kai_uname(u)
+struct ifaddrs { struct ifaddrs *ifa_next; char *ifa_name; unsigned ifa_flags; struct sockaddr *ifa_addr; };
+static int getifaddrs(struct ifaddrs **out) {
+    ULONG sz = 15000, fl = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    IP_ADAPTER_ADDRESSES *aa = malloc(sz);
+    if (!aa) return -1;
+    ULONG r = GetAdaptersAddresses(AF_INET, fl, NULL, aa, &sz);
+    if (r == ERROR_BUFFER_OVERFLOW) { free(aa); aa = malloc(sz); if (!aa) return -1; r = GetAdaptersAddresses(AF_INET, fl, NULL, aa, &sz); }
+    if (r != NO_ERROR) { free(aa); return -1; }
+    struct ifaddrs *head = NULL, **tail = &head;
+    for (IP_ADAPTER_ADDRESSES *a = aa; a; a = a->Next) {
+        if (a->OperStatus != IfOperStatusUp) continue;
+        for (IP_ADAPTER_UNICAST_ADDRESS *u = a->FirstUnicastAddress; u; u = u->Next) {
+            if (u->Address.lpSockaddr->sa_family != AF_INET) continue;
+            struct ifaddrs *e = calloc(1, sizeof *e);
+            struct sockaddr_in *s = malloc(sizeof *s);
+            if (!e || !s) continue;
+            memcpy(s, u->Address.lpSockaddr, sizeof *s);
+            e->ifa_addr = (struct sockaddr *)s;
+            e->ifa_flags = a->IfType == IF_TYPE_SOFTWARE_LOOPBACK ? 8 : 0;
+            *tail = e; tail = &e->ifa_next;
+        }
+    }
+    free(aa);
+    *out = head;
+    return 0;
+}
+static void freeifaddrs(struct ifaddrs *p) { while (p) { struct ifaddrs *n = p->ifa_next; free(p->ifa_addr); free(p); p = n; } }
+#define RTLD_NOW 0
+#define RTLD_LOCAL 0
+#define dlopen(p, f) ((void *)LoadLibraryA(p))
+#define dlsym(h, n) ((void *)GetProcAddress((HMODULE)(h), (n)))
+#define dlclose(h) FreeLibrary((HMODULE)(h))
+static const char *kai_dlerror(void) { static char b[96]; snprintf(b, sizeof b, "erro do Windows %lu", (unsigned long)GetLastError()); return b; }
+#define dlerror() kai_dlerror()
+/* inicia um programa sem shell, sem janela, com entrada/saida em NUL */
+static int kai_spawn(char *const av[], long long *pid, void **h) {
+    char cmd[8192];
+    size_t n = 0;
+    cmd[0] = 0;
+    for (int i = 0; av[i]; i++) {
+        const char *a = av[i];
+        int precisa = !*a || strpbrk(a, " \t\"") != NULL;
+        if (n + strlen(a) * 2 + 4 >= sizeof cmd) return 0;
+        if (i) cmd[n++] = ' ';
+        if (!precisa) { size_t L = strlen(a); memcpy(cmd + n, a, L); n += L; }
+        else {
+            int bs = 0;
+            cmd[n++] = '"';
+            for (const char *p = a; *p; p++) {
+                if (*p == '\\') { bs++; cmd[n++] = '\\'; }
+                else if (*p == '"') { for (int k = 0; k <= bs; k++) cmd[n++] = '\\'; cmd[n++] = '"'; bs = 0; }
+                else { bs = 0; cmd[n++] = *p; }
+            }
+            for (int k = 0; k < bs; k++) cmd[n++] = '\\';
+            cmd[n++] = '"';
+        }
+        cmd[n] = 0;
+    }
+    SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
+    HANDLE nul = CreateFileA("NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
+    STARTUPINFOA si;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = si.hStdOutput = si.hStdError = nul;
+    PROCESS_INFORMATION pi;
+    fflush(NULL);
+    BOOL ok = CreateProcessA(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+    if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+    if (!ok) return 0;
+    CloseHandle(pi.hThread);
+    *pid = (long long)pi.dwProcessId;
+    *h = pi.hProcess;
+    return 1;
+}
+static int kai_pid_vivo(long long pid) {
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, (DWORD)pid);
+    if (!h) return 0;
+    DWORD w = WaitForSingleObject(h, 0);
+    CloseHandle(h);
+    return w == WAIT_TIMEOUT;
+}
+#else
+#define KAI_HOME() getenv("HOME")
+#define KAI_SEP2 '/'
+#define KAI_ROOT_DRIVE(t) 0
+#endif
 
-#define VERSAO "0.4.1"
+
+#define VERSAO "0.5"
 static int g_permitir_nativo = 0, g_permitir_apagar = 0;
 static const char *g_prog = NULL;
 #define TXT 512
@@ -126,7 +370,7 @@ static const char *nome_tipo(int t) {
 #define MAXREGIOES 4096
 #define MAXREGBYTES (64LL << 20)
 #define MAXMEMTOTAL (256LL << 20)
-typedef struct { unsigned char *d; size_t cap, usado; int viva, so_leitura, est, mapa, fixo_ro; long long gen; } Regiao;
+typedef struct { unsigned char *d; size_t cap, usado; int viva, so_leitura, est, mapa, fixo_ro; long long gen; void *hf, *hm; } Regiao;
 static Regiao *regs = NULL;
 static int nregs = 0, capregs = 0;
 static size_t g_mem_reservada = 0;
@@ -184,6 +428,22 @@ static Val reg_criar(long long n) {
 }
 
 /* regiao ligada a um arquivo (mmap). Por seguranca, so leitura, a menos que se peca escrita. */
+#ifdef _WIN32
+static Val reg_mapear(const char *caminho, size_t n, int escrita) {
+    int h = reg_slot();
+    HANDLE hf = CreateFileA(caminho, GENERIC_READ | (escrita ? GENERIC_WRITE : 0), FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf == INVALID_HANDLE_VALUE) erro("nao consegui abrir '%s' (erro %lu)", caminho, (unsigned long)GetLastError());
+    HANDLE hm = CreateFileMappingA(hf, NULL, escrita ? PAGE_READWRITE : PAGE_READONLY, 0, 0, NULL);
+    if (!hm) { CloseHandle(hf); erro("nao consegui mapear '%s' (erro %lu)", caminho, (unsigned long)GetLastError()); }
+    void *m = MapViewOfFile(hm, escrita ? FILE_MAP_WRITE : FILE_MAP_READ, 0, 0, n);
+    if (!m) { CloseHandle(hm); CloseHandle(hf); erro("nao consegui mapear '%s' (erro %lu)", caminho, (unsigned long)GetLastError()); }
+    Regiao *r = &regs[h];
+    r->d = m; r->cap = r->usado = n; r->viva = 1; r->mapa = 1;
+    r->so_leitura = r->fixo_ro = !escrita;
+    r->gen = ++g_gen; r->hf = hf; r->hm = hm;
+    return v_mem(h, r->gen);
+}
+#else
 static Val reg_mapear(const char *caminho, size_t n, int escrita) {
     int h = reg_slot();
     int fd = open(caminho, escrita ? O_RDWR : O_RDONLY);
@@ -198,9 +458,14 @@ static Val reg_mapear(const char *caminho, size_t n, int escrita) {
     r->gen = ++g_gen;
     return v_mem(h, r->gen);
 }
+#endif
 
 static void reg_liberar(Regiao *r) {
+#ifdef _WIN32
+    if (r->mapa) { FlushViewOfFile(r->d, r->cap); UnmapViewOfFile(r->d); CloseHandle((HANDLE)r->hm); CloseHandle((HANDLE)r->hf); }
+#else
     if (r->mapa) { msync(r->d, r->cap, MS_SYNC); munmap(r->d, r->cap); }
+#endif
     else { free(r->d); g_mem_reservada -= r->cap; }
     r->d = NULL;
     r->viva = 0;
@@ -217,6 +482,16 @@ static void reg_liberar_todas(void) {
 
 static double g_achados = 0, g_tamanho_total = 0;
 
+#ifdef _WIN32
+static double sis_meminfo(const char *chave) {
+    MEMORYSTATUSEX m;
+    m.dwLength = sizeof m;
+    if (!GlobalMemoryStatusEx(&m)) return -1;
+    if (!strcmp(chave, "MemTotal:")) return (double)m.ullTotalPhys / 1048576.0;
+    if (!strcmp(chave, "MemAvailable:")) return (double)m.ullAvailPhys / 1048576.0;
+    return -1;
+}
+#else
 static double sis_meminfo(const char *chave) {
     FILE *f = fopen("/proc/meminfo", "r");
     if (!f) return -1;
@@ -228,8 +503,16 @@ static double sis_meminfo(const char *chave) {
     fclose(f);
     return r;
 }
+#endif
 
 /* memoria do proprio processo Kairos (MB), lida de /proc/self/status */
+#ifdef _WIN32
+static double sis_status_proprio(const char *chave) {
+    PROCESS_MEMORY_COUNTERS pmc;
+    if (strcmp(chave, "VmRSS:") != 0 || !GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc)) return -1;
+    return (double)pmc.WorkingSetSize / 1048576.0;
+}
+#else
 static double sis_status_proprio(const char *chave) {
     FILE *f = fopen("/proc/self/status", "r");
     if (!f) return -1;
@@ -241,7 +524,17 @@ static double sis_status_proprio(const char *chave) {
     fclose(f);
     return r;
 }
+#endif
 
+#ifdef _WIN32
+static int sis_disco(int modo, double *out) {
+    ULARGE_INTEGER livre, total, tlivre;
+    if (!GetDiskFreeSpaceExA(KAI_HOME(), &livre, &total, &tlivre) && !GetDiskFreeSpaceExA(NULL, &livre, &total, &tlivre)) return 0;
+    double t = (double)total.QuadPart / 1073741824.0, l = (double)livre.QuadPart / 1073741824.0;
+    *out = modo == 0 ? t : modo == 1 ? l : t - l;
+    return 1;
+}
+#else
 static int sis_disco(int modo, double *out) {
     struct statvfs s;
     const char *p = getenv("HOME");
@@ -252,6 +545,7 @@ static int sis_disco(int modo, double *out) {
     *out = modo == 0 ? total : modo == 1 ? livre : total - livre;
     return 1;
 }
+#endif
 
 static int sis_ler_comando(const char *cmd, char *buf, size_t n) {
     FILE *f = popen(cmd, "r");
@@ -305,6 +599,18 @@ static int json_str(const char *j, const char *chave, char *out, size_t n) {
 }
 
 /* roda um programa sem passar por shell (seguro contra injecao) */
+#ifdef _WIN32
+static __attribute__((unused)) int sis_rodar(char *const argv[]) {
+    long long pid;
+    void *h;
+    if (!kai_spawn(argv, &pid, &h)) return 127;
+    WaitForSingleObject((HANDLE)h, INFINITE);
+    DWORD ec = 1;
+    GetExitCodeProcess((HANDLE)h, &ec);
+    CloseHandle((HANDLE)h);
+    return (int)ec;
+}
+#else
 static int sis_rodar(char *const argv[]) {
     fflush(NULL);
     pid_t p = fork();
@@ -319,7 +625,18 @@ static int sis_rodar(char *const argv[]) {
     if (waitpid(p, &st, 0) < 0) return -1;
     return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
+#endif
 
+#ifdef _WIN32
+static int sis_cpu_tempos(double *tot, double *ocioso) {
+    FILETIME i, k, u;
+    if (!GetSystemTimes(&i, &k, &u)) return 0;
+#define KFT(x) ((double)((((unsigned long long)(x).dwHighDateTime) << 32) | (x).dwLowDateTime))
+    *tot = KFT(k) + KFT(u);
+    *ocioso = KFT(i);
+    return 1;
+}
+#else
 static int sis_cpu_tempos(double *tot, double *ocioso) {
     FILE *f = fopen("/proc/stat", "r");
     if (!f) return 0;
@@ -335,6 +652,7 @@ static int sis_cpu_tempos(double *tot, double *ocioso) {
     *ocioso = v[3] + (n > 4 ? v[4] : 0);
     return 1;
 }
+#endif
 
 static const char *sis_dir_dispositivo(const char *t) {
     if (!strcmp(t, "rede")) return "/sys/class/net";
@@ -349,9 +667,13 @@ static int sis_nome_seguro(const char *s) {
     return s[0] && s[0] != '.' && strlen(s) < 64 && !strchr(s, '/');
 }
 
+#ifdef _WIN32
+static int sis_eh_android(void) { return 0; }
+#else
 static int sis_eh_android(void) {
     return getenv("ANDROID_ROOT") != NULL || access("/system/build.prop", F_OK) == 0;
 }
+#endif
 
 enum { Q_RAMT, Q_RAML, Q_RAMU, Q_RAMP, Q_DT, Q_DL, Q_DU, Q_DP, Q_BN, Q_BC, Q_BT, Q_CN, Q_CM, Q_CU, Q_CT,
        Q_LIG, Q_HORA, Q_MIN, Q_SEG, Q_DIA, Q_MES, Q_ANO, Q_SN, Q_SV, Q_ARQ, Q_MOD, Q_REDE, Q_WN, Q_WF, Q_IP,
@@ -377,7 +699,105 @@ static int achar_consulta(const char *nome) {
     return -1;
 }
 
+#ifdef _WIN32
+static int win_reg_txt(const char *sub, const char *nome, char *o, DWORD n) {
+    DWORD sz = n;
+    return RegGetValueA(HKEY_LOCAL_MACHINE, sub, nome, RRF_RT_REG_SZ, NULL, o, &sz) == ERROR_SUCCESS;
+}
+static int win_reg_dword(const char *sub, const char *nome, DWORD *v) {
+    DWORD sz = sizeof *v;
+    return RegGetValueA(HKEY_LOCAL_MACHINE, sub, nome, RRF_RT_REG_DWORD, NULL, v, &sz) == ERROR_SUCCESS;
+}
+static Val win_processo_info(long long pid, const char *campo) {
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, (DWORD)pid);
+    if (!h) h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+    if (!h) return v_nada();
+    Val r = v_nada();
+    if (!strcmp(campo, "nome")) {
+        char b[MAX_PATH];
+        DWORD n = sizeof b;
+        if (QueryFullProcessImageNameA(h, 0, b, &n)) { const char *s = strrchr(b, '\\'); r = v_txt(s ? s + 1 : b); }
+    } else if (!strcmp(campo, "estado")) {
+        DWORD ec;
+        if (GetExitCodeProcess(h, &ec)) r = v_txt(ec == STILL_ACTIVE ? "rodando" : "encerrado");
+    } else if (!strcmp(campo, "memoria")) {
+        PROCESS_MEMORY_COUNTERS pmc;
+        if (GetProcessMemoryInfo(h, &pmc, sizeof pmc)) r = dec2((double)pmc.WorkingSetSize / 1048576.0);
+    } else {
+        HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if (s != INVALID_HANDLE_VALUE) {
+            THREADENTRY32 te;
+            te.dwSize = sizeof te;
+            int cont = 0;
+            if (Thread32First(s, &te)) do { if (te.th32OwnerProcessID == (DWORD)pid) cont++; } while (Thread32Next(s, &te));
+            CloseHandle(s);
+            r = v_int(cont);
+        }
+    }
+    CloseHandle(h);
+    return r;
+}
+/* devolve 1 se a consulta foi tratada aqui (so Windows); 0 = usa o codigo comum */
+static int consulta_win(int q, Val *out) {
+    char tmp[512];
+    DWORD d;
+    switch (q) {
+        case Q_BN: case Q_BC: {
+            SYSTEM_POWER_STATUS s;
+            if (!GetSystemPowerStatus(&s) || (s.BatteryFlag & 128)) { *out = v_nada(); return 1; }
+            if (q == Q_BN) *out = s.BatteryLifePercent == 255 ? v_nada() : v_int(s.BatteryLifePercent);
+            else *out = v_bool((s.BatteryFlag & 8) || (s.ACLineStatus == 1 && s.BatteryLifePercent >= 100));
+            return 1;
+        }
+        case Q_BT: case Q_CT: case Q_UID: *out = v_nada(); return 1;
+        case Q_TAPI: *out = v_bool(0); return 1;
+        case Q_CM:
+            if (win_reg_txt("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "ProcessorNameString", tmp, sizeof tmp)) {
+                const char *p = tmp;
+                while (*p == ' ') p++;
+                *out = v_txt(p);
+            } else *out = v_nada();
+            return 1;
+        case Q_CFREQ:
+            *out = win_reg_dword("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "~MHz", &d) ? dec2((double)d) : v_nada();
+            return 1;
+        case Q_LIG: *out = v_int((long long)(GetTickCount64() / 1000)); return 1;
+        case Q_MOD:
+            *out = win_reg_txt("HARDWARE\\DESCRIPTION\\System\\BIOS", "SystemProductName", tmp, sizeof tmp) && tmp[0] ? v_txt(tmp) : v_nada();
+            return 1;
+        case Q_REDE: {
+            struct ifaddrs *ifa, *p;
+            if (getifaddrs(&ifa) != 0) { *out = v_nada(); return 1; }
+            int up = 0;
+            for (p = ifa; p; p = p->ifa_next) if (!(p->ifa_flags & 8)) up = 1;
+            freeifaddrs(ifa);
+            *out = v_bool(up);
+            return 1;
+        }
+        case Q_WN: case Q_WF: {
+            char b[8192];
+            *out = v_nada();
+            if (!sis_ler_comando("netsh wlan show interfaces 2>nul", b, sizeof b)) return 1;
+            for (char *l = strtok(b, "\r\n"); l; l = strtok(NULL, "\r\n")) {
+                while (*l == ' ' || *l == '\t') l++;
+                char *dp = strchr(l, ':');
+                if (!dp) continue;
+                char *v = dp + 1;
+                while (*v == ' ') v++;
+                if (q == Q_WN && !strncmp(l, "SSID", 4) && (l[4] == ' ' || l[4] == ':') && *v) { *out = v_txt(v); break; }
+                if (q == Q_WF && (!strncmp(l, "Signal", 6) || !strncmp(l, "Sinal", 5)) && isdigit((unsigned char)*v)) { *out = v_int(atoi(v) / 2 - 100); break; }
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+#endif
+
 static Val consulta(int q) {
+#ifdef _WIN32
+    { Val w_; if (consulta_win(q, &w_)) return w_; }
+#endif
     char buf[2048], tmp[256];
     double x, y;
     switch (q) {
@@ -521,6 +941,21 @@ static Val consulta(int q) {
 }
 
 /* acoes no aparelho (precisam do app Termux:API) */
+#ifdef _WIN32
+static void sis_acao_aparelho(const char *acao, const char *a1, const char *a2) {
+    if (strcmp(acao, "notificar") != 0) erro("'%s' so existe em celulares (Android com Termux:API); no Windows nao ha equivalente", acao);
+    _putenv_s("KAIROS_T", a1);
+    _putenv_s("KAIROS_C", a2 ? a2 : "");
+    char *av[] = {"powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
+        "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $n=New-Object System.Windows.Forms.NotifyIcon; "
+        "$n.Icon=[System.Drawing.SystemIcons]::Information; $n.Visible=$true; "
+        "$n.ShowBalloonTip(6000,$env:KAIROS_T,$env:KAIROS_C,[System.Windows.Forms.ToolTipIcon]::Info); Start-Sleep -Seconds 7; $n.Dispose()", NULL};
+    long long pid;
+    void *h;
+    if (!kai_spawn(av, &pid, &h)) erro("nao consegui iniciar o PowerShell para mostrar a notificacao");
+    CloseHandle((HANDLE)h);
+}
+#else
 static void sis_acao_aparelho(const char *acao, const char *a1, const char *a2) {
     int r;
     if (!strcmp(acao, "notificar")) {
@@ -536,6 +971,7 @@ static void sis_acao_aparelho(const char *acao, const char *a1, const char *a2) 
     if (r == 127) erro("'%s' precisa do app Termux:API. Instale o app (mesma fonte do Termux) e rode: pkg install termux-api", acao);
     if (r != 0) erro("'%s' nao funcionou neste aparelho (codigo %d)", acao, r);
 }
+#endif
 
 /* ================= valores, listas, variaveis ================= */
 
@@ -778,9 +1214,9 @@ static int fs_mkdir_p(const char *c) {
     char tmp[1024];
     copiar(tmp, c, sizeof tmp);
     for (char *p = tmp + 1; *p; p++) {
-        if (*p == '/') {
+        if (*p == '/' || *p == KAI_SEP2) {
             *p = 0;
-            if (!fs_eh_pasta(tmp) && mkdir(tmp, 0755) != 0 && errno != EEXIST) return 0;
+            if (!KAI_ROOT_DRIVE(tmp) && !fs_eh_pasta(tmp) && mkdir(tmp, 0755) != 0 && errno != EEXIST) return 0;
             *p = '/';
         }
     }
@@ -1111,7 +1547,7 @@ static int cmp_val(const void *a, const void *b) {
 
 /* processos iniciados por iniciar_processo (so esses podem ser esperados e encerrados) */
 #define MAXFILHOS 64
-typedef struct { pid_t pid; int ativo, codigo; } Filho;
+typedef struct { pid_t pid; int ativo, codigo; void *h; } Filho;
 static Filho filhos[MAXFILHOS];
 static int nfilhos = 0;
 static Filho *achar_filho(long long pid) {
@@ -1119,6 +1555,17 @@ static Filho *achar_filho(long long pid) {
     return NULL;
 }
 /* devolve 1 se ainda esta rodando */
+#ifdef _WIN32
+static int filho_atualizar(Filho *fh) {
+    if (!fh->ativo) return 0;
+    DWORD ec = 0;
+    if (fh->h && GetExitCodeProcess((HANDLE)fh->h, &ec) && ec == STILL_ACTIVE) return 1;
+    fh->codigo = fh->h ? (int)ec : 1;
+    if (fh->h) { CloseHandle((HANDLE)fh->h); fh->h = NULL; }
+    fh->ativo = 0;
+    return 0;
+}
+#else
 static int filho_atualizar(Filho *fh) {
     if (!fh->ativo) return 0;
     int st;
@@ -1126,6 +1573,7 @@ static int filho_atualizar(Filho *fh) {
     if (r == fh->pid) { fh->ativo = 0; fh->codigo = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0); return 0; }
     return 1;
 }
+#endif
 
 static Val chamar(const char *f, Val *a, int n) {
     Tarefa *tf = achar_tarefa(f);
@@ -1233,6 +1681,9 @@ static Val chamar(const char *f, Val *a, int n) {
                             !strcmp(campo, "memoria") ? "VmRSS:" : !strcmp(campo, "threads") ? "Threads:" : NULL;
         if (!chave) erro("processo_info: campo '%s' desconhecido (use: nome, estado, memoria, threads)", campo);
         if (pid < 1) erro("processo_info: pid invalido");
+#ifdef _WIN32
+        return win_processo_info(pid, campo);
+#endif
         char cam[64], l[256];
         snprintf(cam, sizeof cam, "/proc/%lld/status", pid);
         FILE *fp = fopen(cam, "r");
@@ -1266,6 +1717,13 @@ if (g_permitir_nativo) {
         for (int i = 0; i < nfilhos; i++) if (!filhos[i].ativo) { slot = &filhos[i]; break; }
         if (!slot) { if (nfilhos >= MAXFILHOS) erro("processos demais iniciados (maximo %d ao mesmo tempo)", MAXFILHOS); slot = &filhos[nfilhos++]; }
         fflush(NULL);
+#ifdef _WIN32
+        long long pidw = 0;
+        void *hw = NULL;
+        if (!kai_spawn(av, &pidw, &hw)) erro("nao consegui iniciar o processo (erro %lu)", (unsigned long)GetLastError());
+        pid_t p = (pid_t)pidw;
+        slot->pid = p; slot->h = hw; slot->ativo = 1; slot->codigo = 0;
+#else
         pid_t p = fork();
         if (p < 0) erro("nao consegui iniciar o processo (%s)", strerror(errno));
         if (p == 0) {
@@ -1275,6 +1733,7 @@ if (g_permitir_nativo) {
             _exit(127);
         }
         slot->pid = p; slot->ativo = 1; slot->codigo = 0;
+#endif
         return v_int((long long)p);
 } else {
         erro("iniciar_processo esta desativado nesta versao (por seguranca): rode com: ./kairos --nativo programa.kai");
@@ -1285,7 +1744,11 @@ if (g_permitir_nativo) {
         long long pid = arg_int(f, &a[0]);
         Filho *fh = achar_filho(pid);
         if (fh) return v_bool(filho_atualizar(fh));
+#ifdef _WIN32
+        return v_bool(pid > 0 && kai_pid_vivo(pid));
+#else
         return v_bool(pid > 0 && (kill((pid_t)pid, 0) == 0 || errno == EPERM));
+#endif
     }
     if (!strcmp(f, "esperar_processo")) {
         nargs(f, n, 1, 2);
@@ -1966,7 +2429,7 @@ static void comando_listar(const char *txt) {
     }
     if (!pasta) {
         if (access("/sdcard", R_OK) == 0) pasta = "/sdcard";
-        else if (getenv("HOME")) pasta = getenv("HOME");
+        else if (KAI_HOME()) pasta = KAI_HOME();
         else pasta = ".";
     }
     busca_tipo = t[1]; busca_min = min_bytes; busca_max = max_bytes;
@@ -2065,7 +2528,7 @@ static void carregar_arquivo(const char *caminho, int prof) {
             lex(ini, t, ar);
             if (t[1].k != K_STR || t[2].k != K_END) { fclose(f); erro("use assim: usar \"modulo.kai\""); }
             char alvo[PATH_MAX + 8];
-            if (t[1].s[0] == '/') copiar(alvo, t[1].s, sizeof alvo);
+            if (t[1].s[0] == '/' || (t[1].s[0] && t[1].s[1] == ':')) copiar(alvo, t[1].s, sizeof alvo);
             else {
                 char dir[PATH_MAX];
                 copiar(dir, rp, sizeof dir);
@@ -2620,7 +3083,12 @@ static int comando(const Linha *L) {
         if (pv.t != T_INT) erro("use: encerrar pid   (ou: encerrar pid forcar)");
         Filho *fh = achar_filho(pv.i);
         if (!fh) erro("encerrar so funciona com processos que o proprio Kairos iniciou (iniciar_processo)");
+#ifdef _WIN32
+        (void)forca;
+        if (filho_atualizar(fh)) TerminateProcess((HANDLE)fh->h, 1);
+#else
         if (filho_atualizar(fh)) kill(fh->pid, forca ? SIGKILL : SIGTERM);
+#endif
         return 0;
     }
     if (!strcmp(c, "biblioteca")) {
@@ -2982,6 +3450,13 @@ static void *principal(void *arg) {
     return NULL;
 }
 
+#ifdef _WIN32
+#ifndef STACK_SIZE_PARAM_IS_A_RESOURCE_RESERVATION
+#define STACK_SIZE_PARAM_IS_A_RESOURCE_RESERVATION 0x10000
+#endif
+static DWORD WINAPI principal_win(LPVOID a) { principal(a); return 0; }
+#endif
+
 int main(int argc, char **argv) {
     int ai = 1;
     for (; ai < argc && argv[ai][0] == '-' && argv[ai][1] == '-'; ai++) {
@@ -3001,6 +3476,16 @@ int main(int argc, char **argv) {
     if (g_permitir_nativo || g_permitir_apagar)
         fprintf(stderr, "[Kairos] Modo liberado:%s%s. Rode so programas em que voce confia.\n", g_permitir_nativo ? " nativo" : "", g_permitir_apagar ? " apagar" : "");
     g_argc = argc; g_argv = argv;
+#ifdef _WIN32
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
+    size_t tamanhos[] = {256UL << 20, 64UL << 20, 16UL << 20};
+    for (int i = 0; i < 3; i++) {
+        HANDLE th = CreateThread(NULL, tamanhos[i], principal_win, NULL, STACK_SIZE_PARAM_IS_A_RESOURCE_RESERVATION, NULL);
+        if (th) { WaitForSingleObject(th, INFINITE); CloseHandle(th); return 0; }
+    }
+    principal(NULL);
+#else
     /* roda numa thread com pilha grande, para a recursao nao estourar a memoria */
     size_t tamanhos[] = {256UL << 20, 64UL << 20, 16UL << 20};
     for (int i = 0; i < 3; i++) {
@@ -3013,5 +3498,6 @@ int main(int argc, char **argv) {
         }
     }
     principal(NULL);
+#endif
     return 0;
 }
