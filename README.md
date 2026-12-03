@@ -1,22 +1,27 @@
-# Kairos (v0.4.1)
+# Kairos (v0.5)
 
-Linguagem de programação de script em português, escrita em C puro em um único arquivo. Projetada para ser simples de ler e escrever, mantendo recursos próximos ao baixo nível (controle direto de memória, mapeamento de arquivos, estruturas sem preenchimento e chamadas nativas).
+Linguagem de script em português, escrita em C puro, em um único arquivo.
+Fácil de ler e de escrever, com acesso direto a memória, arquivos, processos,
+CPU, rede, bateria e bibliotecas nativas. Funciona em Android (Termux) e Windows.
 
-## Como compilar
+## Windows
+Baixe o `kairos.exe` na aba Releases e rode no Prompt de Comando:
 
-**Linux e Android (Termux):**
-```bash
-cc -O2 kairos_0.4.1.c -o kairos -lm -pthread -ldl
+    kairos.exe programa.kai
 
-# Execução padrão (modo seguro)
-./kairos programa.kai
+## Android (Termux)
+    pkg install clang
+    cc -O2 kairos_0.5.c -o kairos -lm -pthread -ldl
+    ./kairos programa.kai
 
-# Liberar carregamento de bibliotecas (.so) e processos
-./kairos --nativo programa.kai
+## Compilar no Windows (opcional, com MinGW)
+    gcc -O2 kairos_0.5.c -o kairos.exe -lws2_32 -liphlpapi -lpsapi -lshell32 -ladvapi32
 
-# Liberar o comando de apagar arquivos
-./kairos --apagar programa.kai
+## Opções (desligadas por padrão, por segurança)
+    --nativo   libera biblioteca, chamar_nativa e iniciar_processo
+    --apagar   libera o comando apagar
+    --tudo     libera os dois
 
-# Liberar tudo
-./kairos --tudo programa.kai
-
+## Observações
+- Alguns comandos só existem no celular: vibrar, lanterna, temperatura e dispositivos.
+- A versão do Windows ainda está em teste.
