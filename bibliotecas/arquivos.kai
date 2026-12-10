@@ -1,0 +1,170 @@
+# ======================================================================
+# Biblioteca "arquivos" (Kairos 0.6)  -  uso:  usar "arquivos"
+# Copiar arquivos e pastas, sem NUNCA sobrescrever nada: se o destino ja
+# existe, o arquivo e pulado. Funciona com / ou \ nos caminhos.
+# ======================================================================
+
+# ---------- partes de um caminho ----------
+tarefa posicao_da_barra(c)
+    para i de tamanho(c) ate 1 passo -1
+        guardar pedaco(c, i, 1) em ch
+        se ch == "/" ou ch == "\\"
+            retornar i
+        fim
+    fim
+    retornar 0
+fim
+tarefa nome_do_arquivo(c)
+    retornar pedaco(c, posicao_da_barra(c) + 1, tamanho(c))
+fim
+tarefa pasta_do_arquivo(c)
+    guardar posicao_da_barra(c) em p
+    se p == 0
+        retornar "."
+    fim
+    retornar pedaco(c, 1, p - 1)
+fim
+tarefa extensao_de(c)
+    guardar nome_do_arquivo(c) em nome
+    para i de tamanho(nome) ate 1 passo -1
+        se pedaco(nome, i, 1) == "."
+            se i == 1
+                retornar ""
+            fim
+            retornar minusculas(pedaco(nome, i, tamanho(nome)))
+        fim
+    fim
+    retornar ""
+fim
+tarefa sem_extensao(c)
+    guardar nome_do_arquivo(c) em nome
+    para i de tamanho(nome) ate 2 passo -1
+        se pedaco(nome, i, 1) == "."
+            retornar pedaco(nome, 1, i - 1)
+        fim
+    fim
+    retornar nome
+fim
+tarefa juntar_caminho(pasta, nome)
+    guardar pedaco(pasta, tamanho(pasta), 1) em ultimo
+    se tamanho(pasta) == 0 ou ultimo == "/" ou ultimo == "\\"
+        retornar pasta + nome
+    fim
+    retornar pasta + "/" + nome
+fim
+
+# ---------- listar ----------
+# devolve os caminhos dos ARQUIVOS (nao das pastas); com recursivo == verdadeiro entra nas subpastas
+tarefa listar_arquivos(pasta, recursivo)
+    guardar lista() em r
+    para cada nome em listar_pasta(pasta)
+        guardar juntar_caminho(pasta, nome) em c
+        se e_pasta(c)
+            se recursivo
+                para cada x em listar_arquivos(c, verdadeiro)
+                    adicionar r x
+                fim
+            fim
+        senao
+            adicionar r c
+        fim
+    fim
+    retornar r
+fim
+tarefa contar_arquivos(pasta)
+    retornar tamanho(listar_arquivos(pasta, verdadeiro))
+fim
+tarefa arquivos_com_extensao(pasta, extensao, recursivo)
+    guardar minusculas(extensao) em ext
+    se pedaco(ext, 1, 1) != "."
+        guardar "." + ext em ext
+    fim
+    guardar lista() em r
+    para cada c em listar_arquivos(pasta, recursivo)
+        se extensao_de(c) == ext
+            adicionar r c
+        fim
+    fim
+    retornar r
+fim
+
+# ---------- copiar ----------
+tarefa garantir_pasta(pasta)
+    se nao e_pasta(pasta)
+        criar_pasta pasta
+    fim
+fim
+# copia UM arquivo para dentro de uma pasta (cria a pasta se preciso).
+# Devolve verdadeiro se copiou, falso se pulou (ja existia) ou deu erro.
+tarefa copiar_para_pasta(origem, pasta)
+    se nao existe(origem) ou e_pasta(origem)
+        retornar falso
+    fim
+    guardar juntar_caminho(pasta, nome_do_arquivo(origem)) em destino
+    se existe(destino)
+        retornar falso
+    fim
+    tentar
+        garantir_pasta(pasta)
+        copiar origem destino
+    se_falhar
+        retornar falso
+    fim
+    retornar verdadeiro
+fim
+# copia uma lista de arquivos para uma pasta; devolve quantos foram copiados
+tarefa copiar_varios(arquivos, pasta)
+    guardar 0 em feitos
+    para cada a em arquivos
+        se copiar_para_pasta(a, pasta)
+            somar feitos 1
+        fim
+    fim
+    retornar feitos
+fim
+# copia a pasta inteira (com subpastas) para o destino; devolve quantos arquivos foram copiados
+tarefa copiar_pasta(origem, destino)
+    se nao e_pasta(origem)
+        falhar "copiar_pasta: '" + origem + "' nao e uma pasta"
+    fim
+    se comeca_com(destino + "/", origem + "/")
+        falhar "copiar_pasta: o destino nao pode ficar dentro da origem"
+    fim
+    garantir_pasta(destino)
+    guardar 0 em feitos
+    para cada nome em listar_pasta(origem)
+        guardar juntar_caminho(origem, nome) em c
+        se e_pasta(c)
+            somar feitos copiar_pasta(c, juntar_caminho(destino, nome))
+        senao
+            se copiar_para_pasta(c, destino)
+                somar feitos 1
+            fim
+        fim
+    fim
+    retornar feitos
+fim
+# copia so os arquivos de um tipo (ex.: ".jpg"); devolve quantos foram copiados
+tarefa copiar_por_extensao(origem, destino, extensao, recursivo)
+    retornar copiar_varios(arquivos_com_extensao(origem, extensao, recursivo), destino)
+fim
+# copia o arquivo ao lado dele com a data no nome (foto.jpg -> foto_2026-12-09.jpg); devolve o novo caminho
+tarefa copiar_com_backup(c)
+    se nao existe(c) ou e_pasta(c)
+        falhar "copiar_com_backup: '" + c + "' nao e um arquivo"
+    fim
+    guardar pasta_do_arquivo(c) em pasta
+    guardar sem_extensao(c) + "_" + ano + "-" + zeros(mes, 2) + "-" + zeros(dia, 2) em base
+    guardar extensao_de(c) em ext
+    se ext != ""
+        guardar ext em ext
+    fim
+    guardar juntar_caminho(pasta, base + ext) em destino
+    guardar 2 em n
+    enquanto existe(destino)
+        guardar juntar_caminho(pasta, base + "_" + n + ext) em destino
+        somar n 1
+    fim
+    copiar c destino
+    retornar destino
+fim

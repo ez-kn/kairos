@@ -1,0 +1,545 @@
+# ======================================================================
+# Biblioteca "matematica" (Kairos 0.6)  -  uso:  usar "matematica"
+# Numeros, divisores, primos, estatistica, geometria, conversoes, juros,
+# equacoes e funcoes (seno, cosseno, exponencial, logaritmo).
+# Inteiros chegam a ~9 quintilhoes; acima disso o Kairos passa a usar decimais.
+# ======================================================================
+
+# ---------- constantes e basico ----------
+tarefa pi()
+    retornar 3.141592653589793
+fim
+tarefa euler()
+    retornar 2.718281828459045
+fim
+tarefa e_par(n)
+    retornar resto(n, 2) == 0
+fim
+tarefa e_impar(n)
+    retornar resto(n, 2) != 0
+fim
+tarefa sinal(x)
+    se x > 0
+        retornar 1
+    senao se x < 0
+        retornar 0 - 1
+    fim
+    retornar 0
+fim
+tarefa limitar(x, baixo, alto)
+    se x < baixo
+        retornar baixo
+    senao se x > alto
+        retornar alto
+    fim
+    retornar x
+fim
+tarefa arredondar_para(x, multiplo)
+    retornar arredondar(x / multiplo, 0) * multiplo
+fim
+
+# ---------- numeros inteiros ----------
+tarefa fatorial(n)
+    se n < 0
+        falhar "fatorial: o numero nao pode ser negativo"
+    fim
+    se n > 170
+        falhar "fatorial: o maximo e 170"
+    fim
+    guardar 1 em r
+    se n > 20
+        guardar 1.0 em r
+    fim
+    para i de 2 ate n
+        multiplicar r i
+    fim
+    retornar r
+fim
+tarefa fibonacci(n)
+    se n < 0
+        falhar "fibonacci: o numero nao pode ser negativo"
+    fim
+    guardar 0 em a
+    guardar 1 em b
+    para i de 1 ate n
+        guardar a + b em c
+        guardar b em a
+        guardar c em b
+    fim
+    retornar a
+fim
+tarefa e_primo(n)
+    se n < 2
+        retornar falso
+    fim
+    se n < 4
+        retornar verdadeiro
+    fim
+    se resto(n, 2) == 0
+        retornar falso
+    fim
+    guardar 3 em d
+    enquanto d * d <= n
+        se resto(n, d) == 0
+            retornar falso
+        fim
+        somar d 2
+    fim
+    retornar verdadeiro
+fim
+tarefa proximo_primo(n)
+    guardar n + 1 em k
+    enquanto nao e_primo(k)
+        somar k 1
+    fim
+    retornar k
+fim
+tarefa primos_ate(n)
+    se n > 200000
+        falhar "primos_ate: o maximo e 200000"
+    fim
+    guardar lista() em r
+    para i de 2 ate n
+        se e_primo(i)
+            adicionar r i
+        fim
+    fim
+    retornar r
+fim
+tarefa fatores_primos(n)
+    se n < 2
+        falhar "fatores_primos: use um numero maior que 1"
+    fim
+    guardar lista() em r
+    guardar n em k
+    guardar 2 em d
+    enquanto d * d <= k
+        enquanto resto(k, d) == 0
+            adicionar r d
+            guardar piso(k / d) em k
+        fim
+        se d == 2
+            guardar 3 em d
+        senao
+            somar d 2
+        fim
+    fim
+    se k > 1
+        adicionar r k
+    fim
+    retornar r
+fim
+tarefa divisores(n)
+    se n < 1
+        falhar "divisores: use um numero maior que 0"
+    fim
+    guardar lista() em r
+    para i de 1 ate n
+        se i * i > n
+            parar
+        fim
+        se resto(n, i) == 0
+            adicionar r i
+        fim
+    fim
+    guardar tamanho(r) em k
+    para j de k ate 1 passo -1
+        guardar r[j] em d
+        se d * d != n
+            adicionar r piso(n / d)
+        fim
+    fim
+    retornar r
+fim
+tarefa e_perfeito(n)
+    se n < 2
+        retornar falso
+    fim
+    guardar 0 em s
+    para cada d em divisores(n)
+        somar s d
+    fim
+    retornar s == 2 * n
+fim
+tarefa mdc(a, b)
+    guardar abs(a) em x
+    guardar abs(b) em y
+    enquanto y != 0
+        guardar resto(x, y) em t
+        guardar y em x
+        guardar t em y
+    fim
+    retornar x
+fim
+tarefa mmc(a, b)
+    se a == 0 ou b == 0
+        retornar 0
+    fim
+    retornar piso(abs(a * b) / mdc(a, b))
+fim
+tarefa soma_ate(n)
+    retornar piso(n * (n + 1) / 2)
+fim
+tarefa contar_digitos(n)
+    guardar abs(n) em k
+    guardar 1 em c
+    enquanto k >= 10
+        guardar piso(k / 10) em k
+        somar c 1
+    fim
+    retornar c
+fim
+tarefa soma_digitos(n)
+    guardar abs(n) em k
+    guardar 0 em s
+    enquanto k > 0
+        somar s resto(k, 10)
+        guardar piso(k / 10) em k
+    fim
+    retornar s
+fim
+tarefa inverter_numero(n)
+    guardar abs(n) em k
+    guardar 0 em r
+    enquanto k > 0
+        guardar r * 10 + resto(k, 10) em r
+        guardar piso(k / 10) em k
+    fim
+    se n < 0
+        retornar 0 - r
+    fim
+    retornar r
+fim
+tarefa e_palindromo_numero(n)
+    retornar n >= 0 e n == inverter_numero(n)
+fim
+tarefa combinacao(n, k)
+    se k < 0 ou k > n
+        retornar 0
+    fim
+    guardar minimo(k, n - k) em m
+    guardar 1 em r
+    para i de 1 ate m
+        guardar r * (n - m + i) / i em r
+    fim
+    retornar r
+fim
+tarefa arranjo(n, k)
+    se k < 0 ou k > n
+        retornar 0
+    fim
+    guardar 1 em r
+    para i de 0 ate k - 1
+        multiplicar r (n - i)
+    fim
+    retornar r
+fim
+tarefa potencia_modular(b, ex, m)
+    guardar 1 em r
+    guardar resto(b, m) em x
+    guardar ex em k
+    enquanto k > 0
+        se resto(k, 2) == 1
+            guardar resto(r * x, m) em r
+        fim
+        guardar resto(x * x, m) em x
+        guardar piso(k / 2) em k
+    fim
+    retornar r
+fim
+
+# ---------- progressoes ----------
+tarefa termo_pa(a1, r, n)
+    retornar a1 + (n - 1) * r
+fim
+tarefa soma_pa(a1, r, n)
+    retornar (2 * a1 + (n - 1) * r) * n / 2
+fim
+tarefa termo_pg(a1, q, n)
+    retornar a1 * q ^ (n - 1)
+fim
+tarefa soma_pg(a1, q, n)
+    se q == 1
+        retornar a1 * n
+    fim
+    retornar a1 * (q ^ n - 1) / (q - 1)
+fim
+
+# ---------- estatistica (recebem uma lista) ----------
+tarefa soma_de(xs)
+    guardar 0 em s
+    para cada x em xs
+        somar s x
+    fim
+    retornar s
+fim
+tarefa media_de(xs)
+    se tamanho(xs) == 0
+        falhar "media_de: a lista esta vazia"
+    fim
+    retornar soma_de(xs) / tamanho(xs)
+fim
+tarefa maior_de(xs)
+    se tamanho(xs) == 0
+        falhar "maior_de: a lista esta vazia"
+    fim
+    guardar xs[1] em m
+    para cada x em xs
+        se x > m
+            guardar x em m
+        fim
+    fim
+    retornar m
+fim
+tarefa menor_de(xs)
+    se tamanho(xs) == 0
+        falhar "menor_de: a lista esta vazia"
+    fim
+    guardar xs[1] em m
+    para cada x em xs
+        se x < m
+            guardar x em m
+        fim
+    fim
+    retornar m
+fim
+tarefa amplitude_de(xs)
+    retornar maior_de(xs) - menor_de(xs)
+fim
+tarefa mediana_de(xs)
+    se tamanho(xs) == 0
+        falhar "mediana_de: a lista esta vazia"
+    fim
+    guardar lista() em c
+    para cada x em xs
+        adicionar c x
+    fim
+    ordenar c
+    guardar tamanho(c) em n
+    se resto(n, 2) == 1
+        retornar c[piso(n / 2) + 1]
+    fim
+    retornar (c[piso(n / 2)] + c[piso(n / 2) + 1]) / 2
+fim
+tarefa moda_de(xs)
+    se tamanho(xs) == 0
+        falhar "moda_de: a lista esta vazia"
+    fim
+    guardar xs[1] em melhor
+    guardar 0 em vezes
+    para cada x em xs
+        guardar 0 em q
+        para cada y em xs
+            se x == y
+                somar q 1
+            fim
+        fim
+        se q > vezes
+            guardar q em vezes
+            guardar x em melhor
+        fim
+    fim
+    retornar melhor
+fim
+tarefa variancia_de(xs)
+    guardar media_de(xs) em m
+    guardar 0 em s
+    para cada x em xs
+        somar s (x - m) ^ 2
+    fim
+    retornar s / tamanho(xs)
+fim
+tarefa desvio_padrao_de(xs)
+    retornar raiz(variancia_de(xs))
+fim
+
+# ---------- geometria ----------
+tarefa area_circulo(r)
+    retornar pi() * r ^ 2
+fim
+tarefa perimetro_circulo(r)
+    retornar 2 * pi() * r
+fim
+tarefa area_retangulo(a, b)
+    retornar a * b
+fim
+tarefa area_triangulo(b, h)
+    retornar b * h / 2
+fim
+tarefa hipotenusa(a, b)
+    retornar raiz(a * a + b * b)
+fim
+tarefa distancia(x1, y1, x2, y2)
+    retornar raiz((x2 - x1) ^ 2 + (y2 - y1) ^ 2)
+fim
+tarefa area_esfera(r)
+    retornar 4 * pi() * r ^ 2
+fim
+tarefa volume_esfera(r)
+    retornar 4 / 3 * pi() * r ^ 3
+fim
+tarefa volume_cilindro(r, h)
+    retornar pi() * r ^ 2 * h
+fim
+
+# ---------- conversoes ----------
+tarefa celsius_para_fahrenheit(c)
+    retornar c * 9 / 5 + 32
+fim
+tarefa fahrenheit_para_celsius(f)
+    retornar (f - 32) * 5 / 9
+fim
+tarefa celsius_para_kelvin(c)
+    retornar c + 273.15
+fim
+tarefa graus_para_radianos(g)
+    retornar g * pi() / 180
+fim
+tarefa radianos_para_graus(r)
+    retornar r * 180 / pi()
+fim
+tarefa km_para_milhas(km)
+    retornar km / 1.609344
+fim
+tarefa milhas_para_km(mi)
+    retornar mi * 1.609344
+fim
+
+# ---------- porcentagem e juros ----------
+tarefa porcentagem(valor, perc)
+    retornar valor * perc / 100
+fim
+tarefa aumentar(valor, perc)
+    retornar valor * (1 + perc / 100)
+fim
+tarefa diminuir(valor, perc)
+    retornar valor * (1 - perc / 100)
+fim
+tarefa variacao_percentual(antes, depois)
+    se antes == 0
+        falhar "variacao_percentual: o valor inicial nao pode ser zero"
+    fim
+    retornar (depois - antes) / antes * 100
+fim
+tarefa juros_simples(capital, taxa_perc, periodos)
+    retornar capital * (1 + taxa_perc / 100 * periodos)
+fim
+tarefa juros_compostos(capital, taxa_perc, periodos)
+    retornar capital * (1 + taxa_perc / 100) ^ periodos
+fim
+tarefa parcela_financiamento(valor, taxa_perc, parcelas)
+    guardar taxa_perc / 100 em i
+    se i == 0
+        retornar valor / parcelas
+    fim
+    retornar valor * i / (1 - (1 + i) ^ (0 - parcelas))
+fim
+
+# ---------- equacoes ----------
+tarefa delta(a, b, c)
+    retornar b * b - 4 * a * c
+fim
+tarefa equacao_1grau(a, b)
+    se a == 0
+        falhar "equacao_1grau: 'a' nao pode ser zero"
+    fim
+    retornar (0 - b) / a
+fim
+# devolve uma lista com 0, 1 ou 2 raizes reais
+tarefa bhaskara(a, b, c)
+    se a == 0
+        falhar "bhaskara: 'a' nao pode ser zero"
+    fim
+    guardar delta(a, b, c) em d
+    guardar lista() em r
+    se d < 0
+        retornar r
+    fim
+    se d == 0
+        adicionar r (0 - b) / (2 * a)
+        retornar r
+    fim
+    adicionar r ((0 - b) - raiz(d)) / (2 * a)
+    adicionar r ((0 - b) + raiz(d)) / (2 * a)
+    ordenar r
+    retornar r
+fim
+
+# ---------- funcoes (calculadas por serie, em Kairos puro) ----------
+tarefa exponencial(x)
+    guardar x em y
+    guardar 0 em k
+    enquanto abs(y) > 0.5
+        guardar y / 2 em y
+        somar k 1
+    fim
+    guardar 1.0 em soma
+    guardar 1.0 em termo
+    para i de 1 ate 25
+        guardar termo * y / i em termo
+        somar soma termo
+    fim
+    para j de 1 ate k
+        guardar soma * soma em soma
+    fim
+    retornar soma
+fim
+tarefa logaritmo_natural(x)
+    se x <= 0
+        falhar "logaritmo: o numero precisa ser maior que zero"
+    fim
+    guardar x em y
+    guardar 0 em k
+    enquanto y > 1.5
+        guardar y / 2 em y
+        somar k 1
+    fim
+    enquanto y < 0.75
+        guardar y * 2 em y
+        subtrair k 1
+    fim
+    guardar (y - 1) / (y + 1) em z
+    guardar z em potz
+    guardar 0.0 em soma
+    para i de 0 ate 30
+        somar soma potz / (2 * i + 1)
+        guardar potz * z * z em potz
+    fim
+    retornar 2 * soma + k * 0.6931471805599453
+fim
+tarefa logaritmo(b, x)
+    retornar logaritmo_natural(x) / logaritmo_natural(b)
+fim
+tarefa logaritmo_10(x)
+    retornar logaritmo_natural(x) / 2.302585092994046
+fim
+tarefa seno(x)
+    guardar 2 * pi() em volta
+    guardar x - volta * piso(x / volta) em y
+    se y > pi()
+        subtrair y volta
+    fim
+    guardar y em termo
+    guardar y em soma
+    para i de 1 ate 14
+        guardar 0 - termo * y * y / ((2 * i) * (2 * i + 1)) em termo
+        somar soma termo
+    fim
+    retornar soma
+fim
+tarefa cosseno(x)
+    retornar seno(x + pi() / 2)
+fim
+tarefa tangente(x)
+    guardar cosseno(x) em c
+    se abs(c) < 0.000000000001
+        falhar "tangente: nao existe para este angulo"
+    fim
+    retornar seno(x) / c
+fim
+tarefa raiz_n(x, n)
+    se x < 0
+        falhar "raiz_n: o numero nao pode ser negativo"
+    fim
+    retornar x ^ (1 / n)
+fim
